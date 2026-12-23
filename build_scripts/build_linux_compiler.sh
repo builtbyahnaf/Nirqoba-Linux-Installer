@@ -2,17 +2,17 @@
 # =============================================================================
 # Nirqoba Linux Installer - Build the Linux-native compiler and runtime
 #
-# Stages the tracked Nirqoba compiler/runtime sources into a private build tree,
-# overlays the Linux/POSIX sources from runtime_linux/ and compiler_linux/, and
-# builds with the host C++ toolchain against an LLVM + MLIR 23.1 SDK:
+# Configures the main Nirqoba repository (compiler, runtime, and opt-in shim
+# libraries) directly for Linux with the host C++ toolchain against an
+# LLVM + MLIR 23.1 SDK:
 #
-#   <build>/src/       staged source tree (never the tracked tree)
 #   <build>/build/     CMake build tree
 #
 # Outputs:
 #   linux_installer/dist/linux/bin/nirqoba                 ELF64 compiler driver
 #   linux_installer/dist/linux-runtime/libnirqoba_runtime.a
 #   linux_installer/dist/linux-runtime/libnirqoba_runtime_debug.a
+#   linux_installer/dist/linux-runtime/libnirqoba_{sqlite,image,audio,font}.a
 #
 # This must run on Linux (the build links the Linux LLVM/MLIR SDK and targets
 # the host ELF ABI). See linux_installer/README.md for prerequisites.
@@ -24,7 +24,6 @@ INSTALLER_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${INSTALLER_ROOT}/.." && pwd)"
 
 BUILD_ROOT="${BUILD_ROOT:-${INSTALLER_ROOT}/build/linux-compiler}"
-SRC_DIR="${SRC_DIR:-${BUILD_ROOT}/src}"
 CMAKE_BUILD_DIR="${CMAKE_BUILD_DIR:-${BUILD_ROOT}/build}"
 DIST_LINUX_DIR="${DIST_LINUX_DIR:-${INSTALLER_ROOT}/dist/linux}"
 DIST_RUNTIME_DIR="${DIST_RUNTIME_DIR:-${INSTALLER_ROOT}/dist/linux-runtime}"
@@ -57,15 +56,14 @@ Options:
   --jobs <n>                Parallel build jobs (default: CPU count).
   --no-shims                Do not build the optional opt-in shim archives
                             (sqlite/image/audio/font).
-  --clean                   Remove the staged sources and CMake build tree
-                            before starting.
+  --clean                   Remove the CMake build tree before starting.
   --reconfigure             Force a fresh CMake configure.
   -h, --help                Show this help.
 
 Environment:
-  LLVM_SDK, LLVM_DIR, MLIR_DIR, TOOLCHAIN_JSON, BUILD_ROOT, SRC_DIR,
-  CMAKE_BUILD_DIR, DIST_LINUX_DIR, DIST_RUNTIME_DIR, JOBS, BUILD_TYPE,
-  NIRQOBA_BUILD_SHIMS (ON/OFF), NIRQOBA_THIRD_PARTY_DIR, CMAKE, CC, CXX.
+  LLVM_SDK, LLVM_DIR, MLIR_DIR, TOOLCHAIN_JSON, BUILD_ROOT, CMAKE_BUILD_DIR,
+  DIST_LINUX_DIR, DIST_RUNTIME_DIR, JOBS, BUILD_TYPE, NIRQOBA_BUILD_SHIMS
+  (ON/OFF), CMAKE, CC, CXX.
 
 If no LLVM/MLIR directory is given, the script searches common Linux
 installation prefixes (including /usr/lib/llvm-*/lib/cmake/llvm).
@@ -200,53 +198,23 @@ fi
 [[ -f "${LLVM_DIR}/LLVMConfig.cmake" ]] || fail "LLVMConfig.cmake not found in LLVM_DIR=${LLVM_DIR}"
 [[ -f "${MLIR_DIR}/MLIRConfig.cmake" ]] || fail "MLIRConfig.cmake not found in MLIR_DIR=${MLIR_DIR}"
 
-THIRD_PARTY_DIR="${NIRQOBA_THIRD_PARTY_DIR:-${REPO_ROOT}/third_party}"
-[[ -f "${THIRD_PARTY_DIR}/stb/stb_truetype.h" ]] || fail "third_party tree missing: ${THIRD_PARTY_DIR}"
-[[ -d "${REPO_ROOT}/compiler" ]] || fail "compiler source tree missing: ${REPO_ROOT}/compiler"
-[[ -d "${REPO_ROOT}/runtime" ]] || fail "runtime source tree missing: ${REPO_ROOT}/runtime"
+for required in \
+    "${REPO_ROOT}/CMakeLists.txt" \
+    "${REPO_ROOT}/compiler/CMakeLists.txt" \
+    "${REPO_ROOT}/compiler/lib/Driver/CompilationPipeline.cpp" \
+    "${REPO_ROOT}/runtime/CMakeLists.txt" \
+    "${REPO_ROOT}/runtime/src/posix_errno_win32.cpp" \
+    "${REPO_ROOT}/runtime/src/sqlite_shim.cpp" \
+    "${REPO_ROOT}/runtime/src/font_shim.cpp" \
+    "${REPO_ROOT}/third_party/stb/stb_truetype.h" \
+    "${REPO_ROOT}/third_party/sqlite/sqlite3.c" \
+    "${REPO_ROOT}/third_party/miniaudio/miniaudio.h"; do
+    [[ -f "${required}" ]] || fail "required source file missing: ${required}"
+done
 
 if [[ -n "${TOOLCHAIN_JSON}" && ! -f "${TOOLCHAIN_JSON}" ]]; then
     fail "toolchain.json not found: ${TOOLCHAIN_JSON}"
 fi
-
-# --- Stage a clean Linux source tree -----------------------------------------
-if [[ ${CLEAN} -eq 1 ]]; then
-    info "Cleaning ${SRC_DIR} and ${CMAKE_BUILD_DIR}"
-    rm -rf "${SRC_DIR}" "${CMAKE_BUILD_DIR}"
-fi
-
-info "Staging sources in ${SRC_DIR}"
-rm -rf "${SRC_DIR}"
-mkdir -p "${SRC_DIR}/compiler" "${SRC_DIR}/runtime" "${SRC_DIR}/cmake"
-
-# Tracked sources shared with the Windows build.
-cp -R "${REPO_ROOT}/compiler/." "${SRC_DIR}/compiler/"
-cp -R "${REPO_ROOT}/runtime/." "${SRC_DIR}/runtime/"
-
-# Linux overlays: POSIX runtime + build files, then the compiler adaptations.
-cp -R "${INSTALLER_ROOT}/runtime_linux/src/." "${SRC_DIR}/runtime/src/"
-cp "${INSTALLER_ROOT}/runtime_linux/CMakeLists.txt" "${SRC_DIR}/runtime/CMakeLists.txt"
-
-cp -R "${INSTALLER_ROOT}/compiler_linux/." "${SRC_DIR}/compiler/"
-
-# Root CMake project (runtime + compiler only) and its cmake helpers.
-cp "${INSTALLER_ROOT}/build_linux/CMakeLists.txt" "${SRC_DIR}/CMakeLists.txt"
-cp -R "${INSTALLER_ROOT}/build_linux/cmake/." "${SRC_DIR}/cmake/"
-
-# Structurally verify the overlay landed where the CMake files expect it.
-for required in \
-    "${SRC_DIR}/CMakeLists.txt" \
-    "${SRC_DIR}/runtime/CMakeLists.txt" \
-    "${SRC_DIR}/runtime/src/posix_errno_win32.cpp" \
-    "${SRC_DIR}/runtime/src/allocator_linux.cpp" \
-    "${SRC_DIR}/compiler/CMakeLists.txt" \
-    "${SRC_DIR}/compiler/lib/Driver/CompilationPipeline.cpp" \
-    "${SRC_DIR}/compiler/lib/Driver/LinkerEnvironment.cpp" \
-    "${SRC_DIR}/compiler/lib/Driver/ProcessRunner.cpp" \
-    "${SRC_DIR}/runtime/src/sqlite_shim.cpp" \
-    "${SRC_DIR}/runtime/src/font_shim.cpp"; do
-    [[ -f "${required}" ]] || fail "staged source tree is incomplete: ${required}"
-done
 
 # --- Configure ---------------------------------------------------------------
 GEN_ARGS=()
@@ -254,25 +222,32 @@ if command -v ninja >/dev/null 2>&1; then
     GEN_ARGS=(-G Ninja)
 fi
 
+if [[ ${CLEAN} -eq 1 ]]; then
+    info "Cleaning ${CMAKE_BUILD_DIR}"
+    rm -rf "${CMAKE_BUILD_DIR}"
+fi
 if [[ ${RECONFIGURE} -eq 1 ]]; then
     rm -rf "${CMAKE_BUILD_DIR}"
 fi
 mkdir -p "${CMAKE_BUILD_DIR}" "${DIST_LINUX_DIR}/bin" "${DIST_RUNTIME_DIR}"
 
-info "Configuring (LLVM_DIR=${LLVM_DIR})"
-info "Configuring (MLIR_DIR=${MLIR_DIR})"
-"${CMAKE}" -S "${SRC_DIR}" -B "${CMAKE_BUILD_DIR}" \
+info "Configuring ${REPO_ROOT} (LLVM_DIR=${LLVM_DIR})"
+info "Configuring ${REPO_ROOT} (MLIR_DIR=${MLIR_DIR})"
+"${CMAKE}" -S "${REPO_ROOT}" -B "${CMAKE_BUILD_DIR}" \
     "${GEN_ARGS[@]}" \
     -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
     -DLLVM_DIR="${LLVM_DIR}" \
-    -DMLIR_DIR="${MLIR_DIR}" \
-    -DNIRQOBA_THIRD_PARTY_DIR="${THIRD_PARTY_DIR}" \
-    -DNIRQOBA_BUILD_SHIMS="${NIRQOBA_BUILD_SHIMS}"
+    -DMLIR_DIR="${MLIR_DIR}"
 
 # --- Build -------------------------------------------------------------------
-info "Building nirqoba + Linux runtime archives (${JOBS} jobs)"
+BUILD_TARGETS=(nirqoba nirqoba_runtime nirqoba_runtime_debug)
+if [[ "${NIRQOBA_BUILD_SHIMS}" != "OFF" ]]; then
+    BUILD_TARGETS+=(nirqoba_sqlite nirqoba_image nirqoba_audio nirqoba_font)
+fi
+
+info "Building ${BUILD_TARGETS[*]} (${JOBS} jobs)"
 "${CMAKE}" --build "${CMAKE_BUILD_DIR}" \
-    --target nirqoba nirqoba_runtime nirqoba_runtime_debug \
+    --target "${BUILD_TARGETS[@]}" \
     --parallel "${JOBS}"
 
 COMPILER_OUT="${CMAKE_BUILD_DIR}/bin/nirqoba"
@@ -281,10 +256,22 @@ COMPILER_OUT="${CMAKE_BUILD_DIR}/bin/nirqoba"
 # --- Publish artifacts -------------------------------------------------------
 install -d "${DIST_LINUX_DIR}/bin" "${DIST_RUNTIME_DIR}"
 install -m 0755 "${COMPILER_OUT}" "${DIST_LINUX_DIR}/bin/nirqoba"
-install -m 0644 "${CMAKE_BUILD_DIR}/lib/libnirqoba_runtime.a" \
-    "${DIST_RUNTIME_DIR}/libnirqoba_runtime.a"
-install -m 0644 "${CMAKE_BUILD_DIR}/lib/libnirqoba_runtime_debug.a" \
-    "${DIST_RUNTIME_DIR}/libnirqoba_runtime_debug.a"
+for archive in libnirqoba_runtime.a libnirqoba_runtime_debug.a; do
+    [[ -f "${CMAKE_BUILD_DIR}/lib/${archive}" ]] || \
+        fail "build finished without producing ${CMAKE_BUILD_DIR}/lib/${archive}"
+    install -m 0644 "${CMAKE_BUILD_DIR}/lib/${archive}" \
+        "${DIST_RUNTIME_DIR}/${archive}"
+done
+
+if [[ "${NIRQOBA_BUILD_SHIMS}" != "OFF" ]]; then
+    for archive in libnirqoba_sqlite.a libnirqoba_image.a \
+                   libnirqoba_audio.a libnirqoba_font.a; do
+        [[ -f "${CMAKE_BUILD_DIR}/lib/${archive}" ]] || \
+            fail "build finished without producing ${CMAKE_BUILD_DIR}/lib/${archive}"
+        install -m 0644 "${CMAKE_BUILD_DIR}/lib/${archive}" \
+            "${DIST_RUNTIME_DIR}/${archive}"
+    done
+fi
 
 if [[ -n "${TOOLCHAIN_JSON}" ]]; then
     install -m 0644 "${TOOLCHAIN_JSON}" "${DIST_RUNTIME_DIR}/toolchain.json"
@@ -322,4 +309,7 @@ PY
 info "Compiler: ${DIST_LINUX_DIR}/bin/nirqoba"
 info "Runtime:  ${DIST_RUNTIME_DIR}/libnirqoba_runtime.a"
 info "Runtime:  ${DIST_RUNTIME_DIR}/libnirqoba_runtime_debug.a"
+if [[ "${NIRQOBA_BUILD_SHIMS}" != "OFF" ]]; then
+    info "Shims:    ${DIST_RUNTIME_DIR}/libnirqoba_{sqlite,image,audio,font}.a"
+fi
 info "Next: make -C linux_installer package"
