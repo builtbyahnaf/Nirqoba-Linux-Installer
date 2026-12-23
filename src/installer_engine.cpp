@@ -1,5 +1,7 @@
 #include "installer_engine.hpp"
 
+#include "installer_sanity.hpp"
+
 #include <dirent.h>
 #include <fcntl.h>
 #include <pwd.h>
@@ -1353,9 +1355,17 @@ InstallOutcome InstallNirqoba(const uint8_t* payload, size_t payload_size,
                               std::string& out_error) {
     out_error.clear();
 
+    // Resolve and validate the destination before extraction so PATH setup and
+    // uninstaller registration always receive the same canonical root the files
+    // were written to (including symlink normalization and trailing slashes).
     std::string canonical_root;
+    if (!ValidateInstallRootDirectory(options.install_root, canonical_root,
+                                      out_error)) {
+        return InstallOutcome::Failed;
+    }
+
     bool cancelled = false;
-    if (!ExtractPayloadToDirectory(payload, payload_size, options.install_root,
+    if (!ExtractPayloadToDirectory(payload, payload_size, canonical_root,
                                    on_progress, is_cancelled, out_error,
                                    cancelled)) {
         return cancelled ? InstallOutcome::Cancelled : InstallOutcome::Failed;
@@ -1387,6 +1397,34 @@ InstallOutcome InstallNirqoba(const uint8_t* payload, size_t payload_size,
         out_error = "Installation files were extracted, but registering the "
                     "uninstaller failed: " + out_error;
         return InstallOutcome::Failed;
+    }
+
+    if (is_cancelled && is_cancelled()) {
+        return InstallOutcome::Cancelled;
+    }
+
+    if (options.run_sanity_check) {
+        std::string summary;
+        std::string sanity_error;
+        auto sanityProgress = [&](int percent, const std::string& status) {
+            if (!on_progress) return;
+            int mapped = 94 + (percent * 5) / 100;
+            if (mapped > 99) mapped = 99;
+            on_progress(mapped, status);
+        };
+        const bool sane = RunSanityChecks(canonical_root, sanityProgress,
+                                          is_cancelled, summary, sanity_error);
+        if (is_cancelled && is_cancelled()) {
+            return InstallOutcome::Cancelled;
+        }
+        if (!sane) {
+            out_error = "Installation files were extracted, but the feature "
+                        "sanity check failed: " + sanity_error;
+            if (!summary.empty()) {
+                out_error += "\n" + summary;
+            }
+            return InstallOutcome::Failed;
+        }
     }
 
     if (on_progress) {

@@ -26,6 +26,9 @@ struct InstallOptions {
     bool add_to_path = true;
     bool per_user = false;
     std::string version;
+    // When true, the installed compiler is exercised against embedded feature
+    // sanity programs before the install is reported as completed.
+    bool run_sanity_check = false;
 };
 
 enum class InstallOutcome {
@@ -72,7 +75,10 @@ bool ExtractPayloadToDirectory(const uint8_t* data, size_t size,
                                std::string& out_error, bool& out_cancelled);
 
 // Full install workflow: extract files (0..80%), configure PATH (86%),
-// register uninstall metadata (94%), finish (100%).
+// register uninstall metadata (94%), optionally run the post-install feature
+// sanity check (94..99%), finish (100%). If run_sanity_check fails, the
+// installation files stay in place but the outcome is Failed with an error
+// describing the first failing feature.
 InstallOutcome InstallNirqoba(const uint8_t* payload, size_t payload_size,
                               const InstallOptions& options,
                               const ProgressCallback& on_progress,

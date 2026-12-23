@@ -55,6 +55,7 @@
 
 #include "embedded_assets.hpp"
 #include "installer_engine.hpp"
+#include "installer_sanity.hpp"
 #include "payload_reader.hpp"
 #include "text_renderer.hpp"
 
@@ -866,6 +867,7 @@ void InstallerApp::LaunchWorker() {
     options.add_to_path = addToPath_;
     options.per_user = perUserInstall_;
     options.version = assets::kVersion;
+    options.run_sanity_check = true;
 
     worker_ = std::thread([this, options]() {
         // Preserve the brief "Preparing installation..." beat from the Windows
@@ -3029,9 +3031,14 @@ int main(int argc, char** argv) {
     std::setlocale(LC_ALL, "");
 
     std::string payloadPath;
+    std::string verifyPath;
+    std::string installRoot;
     bool checkOnly = false;
     bool showVersion = false;
     bool showHelp = false;
+    bool noPath = false;
+    bool perUserFlag = false;
+    bool perUserExplicit = false;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
@@ -3042,6 +3049,23 @@ int main(int argc, char** argv) {
                 return 2;
             }
             payloadPath = argv[++i];
+        } else if (arg == "--verify") {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "Nirqoba Setup: --verify requires an installation directory.\n");
+                return 2;
+            }
+            verifyPath = argv[++i];
+        } else if (arg == "--install") {
+            if (i + 1 >= argc) {
+                std::fprintf(stderr, "Nirqoba Setup: --install requires an installation directory.\n");
+                return 2;
+            }
+            installRoot = argv[++i];
+        } else if (arg == "--no-path") {
+            noPath = true;
+        } else if (arg == "--per-user") {
+            perUserFlag = true;
+            perUserExplicit = true;
         } else if (arg == "--check-payload") {
             checkOnly = true;
         } else if (arg == "--version" || arg == "-V") {
@@ -3064,6 +3088,13 @@ int main(int argc, char** argv) {
             "                         the payload embedded in this executable.\n"
             "  --check-payload        Validate the payload (embedded or from --payload),\n"
             "                         print a summary, and exit without opening a window.\n"
+            "  --install <dir>        Install to <dir> without opening a window, then run\n"
+            "                         the feature sanity check against the installed files.\n"
+            "  --verify <dir>         Run only the feature sanity check against an existing\n"
+            "                         installation at <dir> and exit (no payload needed).\n"
+            "  --no-path              With --install: do not modify PATH or shell profiles.\n"
+            "  --per-user             With --install: register per-user PATH/uninstaller\n"
+            "                         entries instead of system-wide ones.\n"
             "  --version, -V          Print the installer version and exit.\n"
             "  --help, -h             Show this help text.\n",
             assets::kVersion);
@@ -3071,6 +3102,37 @@ int main(int argc, char** argv) {
     }
     if (showVersion) {
         std::printf("Nirqoba Setup %s\n", assets::kVersion);
+        return 0;
+    }
+
+    if (!verifyPath.empty() && !installRoot.empty()) {
+        std::fprintf(stderr, "Nirqoba Setup: --verify and --install cannot be used together.\n");
+        return 2;
+    }
+    if (verifyPath.empty() && installRoot.empty() && (noPath || perUserExplicit)) {
+        std::fprintf(stderr, "Nirqoba Setup: --no-path and --per-user require --install.\n");
+        return 2;
+    }
+
+    if (!verifyPath.empty()) {
+        auto onProgress = [](int percent, const std::string& status) {
+            std::printf("[verify %3d%%] %s\n", percent, status.c_str());
+            std::fflush(stdout);
+        };
+        auto isCancelled = []() { return false; };
+        std::string summary;
+        std::string verifyError;
+        const bool ok = installer::RunSanityChecks(
+            verifyPath, onProgress, isCancelled, summary, verifyError);
+        if (!summary.empty()) {
+            std::fputs(summary.c_str(), stdout);
+        }
+        if (!ok) {
+            std::fprintf(stderr, "Nirqoba Setup: sanity check failed: %s\n",
+                         verifyError.c_str());
+            return 1;
+        }
+        std::printf("Sanity check passed: all features work.\n");
         return 0;
     }
 
@@ -3101,6 +3163,36 @@ int main(int argc, char** argv) {
                     reader.source().c_str(), info.file_count,
                     static_cast<unsigned long long>(info.total_bytes));
         return 0;
+    }
+
+    if (!installRoot.empty()) {
+        installer::InstallOptions options;
+        options.install_root = installRoot;
+        options.add_to_path = !noPath;
+        options.per_user = perUserExplicit ? perUserFlag : !installer::IsElevated();
+        options.version = assets::kVersion;
+        options.run_sanity_check = true;
+
+        auto onProgress = [](int percent, const std::string& status) {
+            std::printf("[%3d%%] %s\n", percent, status.c_str());
+            std::fflush(stdout);
+        };
+        auto isCancelled = []() { return false; };
+        std::string installError;
+        const installer::InstallOutcome outcome = installer::InstallNirqoba(
+            reader.view().data, reader.view().size, options, onProgress,
+            isCancelled, installError);
+        if (outcome == installer::InstallOutcome::Completed) {
+            std::printf("Nirqoba installed to %s\n", installRoot.c_str());
+            return 0;
+        }
+        if (outcome == installer::InstallOutcome::Cancelled) {
+            std::fprintf(stderr, "Nirqoba Setup: installation cancelled.\n");
+            return 130;
+        }
+        std::fprintf(stderr, "Nirqoba Setup: %s\n",
+                     installError.empty() ? "installation failed." : installError.c_str());
+        return 1;
     }
 
     InstallerApp app;

@@ -50,6 +50,7 @@ engine-test:
 	$(CXX) -std=c++17 -O2 -Wall -Wextra -I "$(INSTALLER_ROOT)/src" \
 		"$(INSTALLER_ROOT)/tests/engine_selftest.cpp" \
 		"$(INSTALLER_ROOT)/src/installer_engine.cpp" \
+		"$(INSTALLER_ROOT)/src/installer_sanity.cpp" \
 		-o "$(BUILD_DIR)/engine_selftest"
 	"$(BUILD_DIR)/engine_selftest"
 

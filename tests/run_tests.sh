@@ -21,6 +21,7 @@ if [[ "$(uname -s)" == "Linux" ]]; then
     "${CXX}" -std=c++17 -O2 -Wall -Wextra -I "${INSTALLER_ROOT}/src" \
         "${SCRIPT_DIR}/engine_selftest.cpp" \
         "${INSTALLER_ROOT}/src/installer_engine.cpp" \
+        "${INSTALLER_ROOT}/src/installer_sanity.cpp" \
         -o "${BUILD_DIR}/engine_selftest"
     "${BUILD_DIR}/engine_selftest"
 else

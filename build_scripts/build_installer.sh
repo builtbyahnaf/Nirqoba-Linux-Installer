@@ -71,6 +71,7 @@ COMMON_FLAGS=(
 UNITS=(
     installer_main.cpp
     installer_engine.cpp
+    installer_sanity.cpp
     payload_reader.cpp
     text_renderer.cpp
     embedded_assets.cpp
@@ -104,6 +105,7 @@ echo "[BUILD] Linking ${OUT_BIN}"
 "${CXX}" -pthread \
     "${OBJ_DIR}/installer_main.o" \
     "${OBJ_DIR}/installer_engine.o" \
+    "${OBJ_DIR}/installer_sanity.o" \
     "${OBJ_DIR}/payload_reader.o" \
     "${OBJ_DIR}/text_renderer.o" \
     "${OBJ_DIR}/embedded_assets.o" \
