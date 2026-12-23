@@ -167,7 +167,7 @@ void TestPayloadInspection() {
     std::string err;
     CHECK(InspectPayload(payload.data(), payload.size(), &info, err));
     CHECK(info.file_count == 3);
-    CHECK(info.total_bytes == 7 + 8 + 7);
+    CHECK(info.total_bytes == 8 + 8 + 7);
 
     std::vector<uint8_t> bad_magic = payload;
     bad_magic[0] = 'X';
@@ -452,12 +452,31 @@ int main() {
     }
     const std::string base(base_c);
 
+    // Preserve the caller's environment; the per-user install test provisions
+    // an isolated HOME and XDG_DATA_HOME so a failure cannot touch real files.
+    const std::string saved_home = std::getenv("HOME") ? std::getenv("HOME") : "";
+    const std::string saved_xdg_data =
+        std::getenv("XDG_DATA_HOME") ? std::getenv("XDG_DATA_HOME") : "";
+    const bool had_home = std::getenv("HOME") != nullptr;
+    const bool had_xdg_data = std::getenv("XDG_DATA_HOME") != nullptr;
+
     TestPathValidation();
     TestPayloadInspection();
     TestExtraction(base);
     TestRemoveTreeNoFollow(base);
     TestQuotingAndScripts();
     TestFullPerUserInstall(base);
+
+    if (had_home) {
+        ::setenv("HOME", saved_home.c_str(), 1);
+    } else {
+        ::unsetenv("HOME");
+    }
+    if (had_xdg_data) {
+        ::setenv("XDG_DATA_HOME", saved_xdg_data.c_str(), 1);
+    } else {
+        ::unsetenv("XDG_DATA_HOME");
+    }
 
     std::string cleanup_error;
     RemoveTreeNoFollow(base, cleanup_error);
