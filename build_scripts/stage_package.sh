@@ -92,10 +92,20 @@ PY
 
 RUNTIME_PROD="${RUNTIME_DIR}/libnirqoba_runtime.a"
 RUNTIME_DEBUG="${RUNTIME_DIR}/libnirqoba_runtime_debug.a"
+SHIM_ARCHIVES=(
+    libnirqoba_sqlite.a
+    libnirqoba_image.a
+    libnirqoba_audio.a
+    libnirqoba_font.a
+)
 if [[ ${ALLOW_MISSING_RUNTIME} -eq 0 ]]; then
     [[ -f "${RUNTIME_PROD}" ]] || fail "Linux runtime archive missing: ${RUNTIME_PROD}. Build the Linux runtime first (or pass --allow-missing-runtime for a compiler-only development stage)."
     [[ -f "${RUNTIME_DEBUG}" ]] || fail "Linux debug runtime archive missing: ${RUNTIME_DEBUG}."
+    for archive in "${SHIM_ARCHIVES[@]}"; do
+        [[ -f "${RUNTIME_DIR}/${archive}" ]] || fail "Linux opt-in shim archive missing: ${RUNTIME_DIR}/${archive}. Build it first (or pass --allow-missing-runtime for a development stage)."
+    done
 fi
+[[ -f "${INSTALLER_ROOT}/assets/fonts/selawk.ttf" ]] || fail "Bundled font missing: ${INSTALLER_ROOT}/assets/fonts/selawk.ttf"
 
 if [[ -z "${TOOLCHAIN_JSON}" && -f "${RUNTIME_DIR}/toolchain.json" ]]; then
     TOOLCHAIN_JSON="${RUNTIME_DIR}/toolchain.json"
@@ -109,23 +119,37 @@ rm -rf "${STAGE_ROOT}"
 mkdir -p \
     "${STAGE_ROOT}/bin" \
     "${STAGE_ROOT}/lib/std" \
+    "${STAGE_ROOT}/lib/sqlite" \
+    "${STAGE_ROOT}/lib/audio" \
+    "${STAGE_ROOT}/share/fonts" \
     "${STAGE_ROOT}/examples" \
     "${STAGE_ROOT}/docs" \
     "${STAGE_ROOT}/toolchain"
 
 install -m 0755 "${COMPILER_BIN}" "${STAGE_ROOT}/bin/nirqoba"
 
-if [[ ${ALLOW_MISSING_RUNTIME} -eq 0 ]]; then
-    install -m 0644 "${RUNTIME_PROD}" "${STAGE_ROOT}/lib/libnirqoba_runtime.a"
-    install -m 0644 "${RUNTIME_DEBUG}" "${STAGE_ROOT}/lib/libnirqoba_runtime_debug.a"
-elif [[ -f "${RUNTIME_PROD}" ]]; then
-    install -m 0644 "${RUNTIME_PROD}" "${STAGE_ROOT}/lib/libnirqoba_runtime.a"
-    if [[ -f "${RUNTIME_DEBUG}" ]]; then
-        install -m 0644 "${RUNTIME_DEBUG}" "${STAGE_ROOT}/lib/libnirqoba_runtime_debug.a"
-    fi
+# Publish every runtime archive available. The production, debug, and opt-in
+# shim archives (sqlite/image/audio/font) all resolve from the installed lib/.
+if [[ -d "${RUNTIME_DIR}" ]]; then
+    shopt -s nullglob
+    runtime_archives=("${RUNTIME_DIR}"/libnirqoba_*.a)
+    shopt -u nullglob
+    for archive in "${runtime_archives[@]}"; do
+        install -m 0644 "${archive}" "${STAGE_ROOT}/lib/$(basename "${archive}")"
+    done
 fi
 
 cp -R "${REPO_ROOT}/lib/std/." "${STAGE_ROOT}/lib/std/"
+[[ -f "${REPO_ROOT}/lib/sqlite/sqlite.nrqba" ]] || fail "sqlite module missing: ${REPO_ROOT}/lib/sqlite"
+cp -R "${REPO_ROOT}/lib/sqlite/." "${STAGE_ROOT}/lib/sqlite/"
+[[ -f "${REPO_ROOT}/lib/audio/audio.nrqba" ]] || fail "audio module missing: ${REPO_ROOT}/lib/audio"
+cp -R "${REPO_ROOT}/lib/audio/." "${STAGE_ROOT}/lib/audio/"
+
+# A font ships with the payload so the installed compiler can be sanity-checked
+# offline without relying on host font directories.
+install -m 0644 "${INSTALLER_ROOT}/assets/fonts/selawk.ttf" "${STAGE_ROOT}/share/fonts/selawk.ttf"
+[[ -f "${INSTALLER_ROOT}/assets/fonts/LICENSE.txt" ]] && \
+    install -m 0644 "${INSTALLER_ROOT}/assets/fonts/LICENSE.txt" "${STAGE_ROOT}/share/fonts/LICENSE.txt"
 
 if [[ -d "${REPO_ROOT}/examples" ]]; then
     cp -R "${REPO_ROOT}/examples/." "${STAGE_ROOT}/examples/"
