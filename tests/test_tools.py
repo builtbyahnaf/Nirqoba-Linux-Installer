@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -250,6 +252,56 @@ class EmbedAssetsTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 embed_assets.generate(assets, os.path.join(tmp, "out"))
 
+
+@unittest.skipUnless(shutil.which("dpkg-deb"), "dpkg-deb is required for .deb tests")
+class DebPackageTests(unittest.TestCase):
+    def test_build_deb_layout_and_metadata(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="nrqb-deb-test-") as tmp:
+            pkg = os.path.join(tmp, "package")
+            os.makedirs(os.path.join(pkg, "bin"))
+            os.makedirs(os.path.join(pkg, "lib", "std"))
+            compiler = os.path.join(pkg, "bin", "nirqoba")
+            with open(compiler, "wb") as f:
+                f.write(make_fake_elf())
+            os.chmod(compiler, 0o755)
+            with open(os.path.join(pkg, "VERSION"), "w", encoding="utf-8") as f:
+                f.write("9.9.9-test\n")
+            out = os.path.join(tmp, "dist")
+            proc = subprocess.run(
+                [
+                    "bash", os.path.join(BUILD_SCRIPTS, "build_deb.sh"),
+                    "--package-dir", pkg,
+                    "--out", out,
+                    "--version", "9.9.9-test",
+                    "--arch", "amd64",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            deb = os.path.join(out, "nirqoba_9.9.9-test_amd64.deb")
+            self.assertTrue(os.path.isfile(deb), proc.stdout + proc.stderr)
+            meta = subprocess.run(
+                ["dpkg-deb", "-f", deb],
+                check=True, capture_output=True, text=True,
+            ).stdout
+            self.assertIn("Package: nirqoba", meta)
+            self.assertIn("Version: 9.9.9-test", meta)
+            self.assertIn("Architecture: amd64", meta)
+            self.assertIn(
+                "Depends: libc6, libgcc-s1, libssl-dev, zlib1g, g++ | clang", meta
+            )
+            contents = subprocess.run(
+                ["dpkg-deb", "-c", deb],
+                check=True, capture_output=True, text=True,
+            ).stdout
+            self.assertIn("./opt/nirqoba/bin/nirqoba", contents)
+            self.assertIn("./opt/nirqoba/lib/std/", contents)
+            self.assertIn("./usr/bin/nirqoba -> /opt/nirqoba/bin/nirqoba", contents)
+            self.assertIn(
+                "./usr/share/icons/hicolor/512x512/apps/nirqoba.png", contents
+            )
+            self.assertIn("./usr/share/doc/nirqoba/copyright", contents)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

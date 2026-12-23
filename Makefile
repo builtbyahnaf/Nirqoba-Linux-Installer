@@ -14,7 +14,7 @@ RUNTIME_DIR ?= $(INSTALLER_ROOT)/dist/linux-runtime
 STAGE_ARGS ?=
 PACKAGE_VERSION := $(shell tr -d ' \t\r\n' < $(INSTALLER_ROOT)/assets/version.txt)
 
-.PHONY: all installer stage payload package test tools-test engine-test clean check
+.PHONY: all installer stage payload package deb test tools-test engine-test clean check
 
 all: installer
 
@@ -40,6 +40,13 @@ package: payload
 		"$(BUILD_DIR)/NirqobaSetup" "$(DIST_DIR)/payload.bin" \
 		"$(DIST_DIR)/NirqobaSetup"
 	@echo "[MAKE] Self-contained installer: $(DIST_DIR)/NirqobaSetup ($(PACKAGE_VERSION))"
+
+# Debian package variant of the staged compiler payload.
+deb: stage
+	bash $(INSTALLER_ROOT)/build_scripts/build_deb.sh \
+		--package-dir "$(DIST_DIR)/package" --out "$(DIST_DIR)" \
+		--version "$(PACKAGE_VERSION)"
+	@echo "[MAKE] Debian package: $(DIST_DIR)/nirqoba_$(PACKAGE_VERSION)_*.deb"
 
 # Python tests for the build tooling + C++ engine self-test on Linux.
 tools-test:
@@ -69,4 +76,5 @@ check: test
 clean:
 	rm -rf "$(BUILD_DIR)"
 	rm -f "$(DIST_DIR)/NirqobaSetup" "$(DIST_DIR)/payload.bin"
+	rm -f "$(DIST_DIR)"/nirqoba_*.deb
 	rm -rf "$(DIST_DIR)/package"
