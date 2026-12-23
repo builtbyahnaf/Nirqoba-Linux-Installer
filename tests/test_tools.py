@@ -215,7 +215,8 @@ class EmbedAssetsTests(unittest.TestCase):
         for symbol in (
             "kVersion", "kLicenseText", "kLicenseSize", "kLogoPng", "kLogoPngSize",
             "kFontLight", "kFontLightSize", "kFontRegular", "kFontRegularSize",
-            "kFontSemiBold", "kFontSemiBoldSize",
+            "kFontSemiBold", "kFontSemiBoldSize", "kFontWordmarkLambda",
+            "kFontWordmarkLambdaSize",
         ):
             self.assertIn(f" {symbol}", header)
 
@@ -232,10 +233,11 @@ class EmbedAssetsTests(unittest.TestCase):
 
         for const, name in (
             ("kLicenseSize", "LICENSE.txt"),
-            ("kLogoPngSize", "Nirqoba logo.png"),
-            ("kFontLightSize", "fonts/selawkl.ttf"),
-            ("kFontRegularSize", "fonts/selawk.ttf"),
-            ("kFontSemiBoldSize", "fonts/selawksb.ttf"),
+            ("kLogoPngSize", "logo/nirqoba-official-logo-1024.png"),
+            ("kFontLightSize", "fonts/Jost/static/Jost-Light.ttf"),
+            ("kFontRegularSize", "fonts/Jost/static/Jost-Regular.ttf"),
+            ("kFontSemiBoldSize", "fonts/Jost/static/Jost-Medium.ttf"),
+            ("kFontWordmarkLambdaSize", "fonts/Jura/static/Jura-Medium.ttf"),
         ):
             expected = os.path.getsize(os.path.join(INSTALLER_ROOT, "assets", name))
             symbol = f"const size_t {const} = {expected};"

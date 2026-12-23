@@ -47,13 +47,15 @@ def cpp_array(name: str, data: bytes, *, size_name: str = "",
 def generate(assets_dir: str, out_dir: str) -> None:
     version_path = os.path.join(assets_dir, "version.txt")
     license_path = os.path.join(assets_dir, "LICENSE.txt")
-    logo_path = os.path.join(assets_dir, "Nirqoba logo.png")
+    logo_path = os.path.join(assets_dir, "logo", "nirqoba-official-logo-1024.png")
     font_dir = os.path.join(assets_dir, "fonts")
-    light_path = os.path.join(font_dir, "selawkl.ttf")
-    regular_path = os.path.join(font_dir, "selawk.ttf")
-    semibold_path = os.path.join(font_dir, "selawksb.ttf")
+    light_path = os.path.join(font_dir, "Jost", "static", "Jost-Light.ttf")
+    regular_path = os.path.join(font_dir, "Jost", "static", "Jost-Regular.ttf")
+    semibold_path = os.path.join(font_dir, "Jost", "static", "Jost-Medium.ttf")
+    lambda_path = os.path.join(font_dir, "Jura", "static", "Jura-Medium.ttf")
 
-    required = [version_path, license_path, logo_path, light_path, regular_path, semibold_path]
+    required = [version_path, license_path, logo_path, light_path, regular_path,
+                semibold_path, lambda_path]
     missing = [p for p in required if not os.path.isfile(p)]
     if missing:
         raise SystemExit("[EMBED] Missing asset(s): " + ", ".join(missing))
@@ -68,10 +70,12 @@ def generate(assets_dir: str, out_dir: str) -> None:
     light_bytes = read_bytes(light_path)
     regular_bytes = read_bytes(regular_path)
     semibold_bytes = read_bytes(semibold_path)
+    lambda_bytes = read_bytes(lambda_path)
 
     if not logo_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
-        raise SystemExit("[EMBED] assets/Nirqoba logo.png is not a PNG file.")
-    for name, font in (("light", light_bytes), ("regular", regular_bytes), ("semibold", semibold_bytes)):
+        raise SystemExit("[EMBED] assets/logo/nirqoba-official-logo-1024.png is not a PNG file.")
+    for name, font in (("light", light_bytes), ("regular", regular_bytes),
+                       ("semibold", semibold_bytes), ("lambda", lambda_bytes)):
         if len(font) < 12 or font[:4] not in (b"\x00\x01\x00\x00", b"OTTO", b"true", b"ttcf"):
             raise SystemExit(f"[EMBED] {name} font is not a TrueType/OpenType file.")
 
@@ -95,6 +99,8 @@ extern const unsigned char kFontRegular[];
 extern const size_t kFontRegularSize;
 extern const unsigned char kFontSemiBold[];
 extern const size_t kFontSemiBoldSize;
+extern const unsigned char kFontWordmarkLambda[];
+extern const size_t kFontWordmarkLambdaSize;
 
 }  // namespace assets
 """
@@ -112,6 +118,7 @@ extern const size_t kFontSemiBoldSize;
     cpp.extend(cpp_array("kFontLight", light_bytes))
     cpp.extend(cpp_array("kFontRegular", regular_bytes))
     cpp.extend(cpp_array("kFontSemiBold", semibold_bytes))
+    cpp.extend(cpp_array("kFontWordmarkLambda", lambda_bytes))
     cpp.append("}  // namespace assets")
     cpp.append("")
 
@@ -122,7 +129,8 @@ extern const size_t kFontSemiBoldSize;
     with open(cpp_path, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(cpp))
 
-    total = len(license_bytes) + len(logo_bytes) + len(light_bytes) + len(regular_bytes) + len(semibold_bytes)
+    total = (len(license_bytes) + len(logo_bytes) + len(light_bytes) +
+             len(regular_bytes) + len(semibold_bytes) + len(lambda_bytes))
     print(
         f"[EMBED] Generated {header_path} and {cpp_path} "
         f"(version {version}, {total} asset bytes)"

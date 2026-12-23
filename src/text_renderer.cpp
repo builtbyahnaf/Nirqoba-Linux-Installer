@@ -119,11 +119,13 @@ void StrokeRoundedRect(cairo_t* cr, double l, double t, double r, double b,
 
 TextRenderer::TextRenderer(const unsigned char* light_data, size_t light_size,
                            const unsigned char* regular_data, size_t regular_size,
-                           const unsigned char* semibold_data, size_t semibold_size) {
-    const unsigned char* data[3] = {light_data, regular_data, semibold_data};
-    const size_t sizes[3] = {light_size, regular_size, semibold_size};
+                           const unsigned char* semibold_data, size_t semibold_size,
+                           const unsigned char* lambda_data, size_t lambda_size) {
+    const unsigned char* data[4] = {light_data, regular_data, semibold_data,
+                                    lambda_data};
+    const size_t sizes[4] = {light_size, regular_size, semibold_size, lambda_size};
     ok_ = true;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 4; ++i) {
         FontFace& f = faces_[i];
         if (!data[i] || sizes[i] == 0) {
             ok_ = false;
@@ -212,16 +214,28 @@ const TextRenderer::Glyph& TextRenderer::glyph(FontWeight weight, double px,
         &f.info, scale, scale, static_cast<int>(resolved), &width, &height, &xoff,
         &yoff);
     if (bitmap && width > 0 && height > 0) {
-        entry->pixels.assign(bitmap, bitmap + static_cast<size_t>(width) * height);
-        entry->width = width;
-        entry->height = height;
-        entry->xoff = xoff;
-        entry->yoff = yoff;
-        entry->surface = cairo_image_surface_create_for_data(
-            entry->pixels.data(), CAIRO_FORMAT_A8, width, height, width);
-        if (cairo_surface_status(entry->surface) != CAIRO_STATUS_SUCCESS) {
-            cairo_surface_destroy(entry->surface);
-            entry->surface = nullptr;
+        // Cairo's A8 image surfaces require a 4-byte aligned stride; using the
+        // packed width makes cairo_image_surface_create_for_data fail with
+        // CAIRO_STATUS_INVALID_STRIDE for most glyph widths.
+        const int stride = cairo_format_stride_for_width(CAIRO_FORMAT_A8, width);
+        if (stride > 0) {
+            entry->pixels.assign(static_cast<size_t>(stride) * height, 0);
+            for (int row = 0; row < height; ++row) {
+                std::memcpy(entry->pixels.data() + static_cast<size_t>(row) * stride,
+                            bitmap + static_cast<size_t>(row) * width,
+                            static_cast<size_t>(width));
+            }
+            entry->width = width;
+            entry->height = height;
+            entry->stride = stride;
+            entry->xoff = xoff;
+            entry->yoff = yoff;
+            entry->surface = cairo_image_surface_create_for_data(
+                entry->pixels.data(), CAIRO_FORMAT_A8, width, height, stride);
+            if (cairo_surface_status(entry->surface) != CAIRO_STATUS_SUCCESS) {
+                cairo_surface_destroy(entry->surface);
+                entry->surface = nullptr;
+            }
         }
     }
     if (bitmap) stbtt_FreeBitmap(bitmap, f.info.userdata);
@@ -231,7 +245,8 @@ const TextRenderer::Glyph& TextRenderer::glyph(FontWeight weight, double px,
 }
 
 double TextRenderer::measure_line(FontWeight weight, double px,
-                                  const std::string& text) const {
+                                  const std::string& text,
+                                  double tracking_em) const {
     const FontFace& f = face(weight);
     if (!f.valid) return 0.0;
     const float scale = scale_for(weight, px);
@@ -245,6 +260,7 @@ double TextRenderer::measure_line(FontWeight weight, double px,
             width += static_cast<double>(stbtt_GetCodepointKernAdvance(
                          &f.info, previous_cp, static_cast<int>(cp))) *
                      static_cast<double>(scale);
+            width += tracking_em * px;
         }
         const Glyph& g = glyph(weight, px, cp);
         width += g.advance;
@@ -385,7 +401,7 @@ void TextRenderer::draw_lines(cairo_t* cr, const TextStyle& style,
             continue;
         }
         if (line.empty()) continue;
-        const double width = measure_line(weight, px, line);
+        const double width = measure_line(weight, px, line, style.tracking_em);
         double pen_x = left;
         if (style.align == HAlign::Center) {
             pen_x = left + (right - left - width) / 2.0;
@@ -402,6 +418,7 @@ void TextRenderer::draw_lines(cairo_t* cr, const TextStyle& style,
                 pen_x += static_cast<double>(stbtt_GetCodepointKernAdvance(
                              &f.info, previous_cp, static_cast<int>(cp))) *
                          static_cast<double>(scale);
+                pen_x += style.tracking_em * px;
             }
             const Glyph& g = glyph(weight, px, cp);
             if (g.surface && g.width > 0 && g.height > 0) {
@@ -412,6 +429,66 @@ void TextRenderer::draw_lines(cairo_t* cr, const TextStyle& style,
             pen_x += g.advance;
             previous_cp = static_cast<int>(cp);
         }
+    }
+    cairo_restore(cr);
+}
+
+double TextRenderer::measure_wordmark(double px, double tracking_em) const {
+    if (!ok_ || !faces_[static_cast<int>(FontWeight::Light)].valid ||
+        !faces_[static_cast<int>(FontWeight::WordmarkLambda)].valid) {
+        return 0.0;
+    }
+    const std::string prefix = "NIRQOB";
+    const double prefix_width = measure_line(FontWeight::Light, px, prefix,
+                                             tracking_em);
+    const double lambda_width =
+        glyph(FontWeight::WordmarkLambda, px, 0x039B).advance;
+    return prefix_width + tracking_em * px + lambda_width;
+}
+
+void TextRenderer::draw_wordmark(cairo_t* cr, double px, uint32_t rgb, double cx,
+                                 double baseline, double alpha,
+                                 double tracking_em) const {
+    if (!ok_ || !faces_[static_cast<int>(FontWeight::Light)].valid ||
+        !faces_[static_cast<int>(FontWeight::WordmarkLambda)].valid) {
+        return;
+    }
+    const std::string prefix = "NIRQOB";
+    const double total = measure_wordmark(px, tracking_em);
+    double pen_x = cx - total / 2.0;
+    cairo_save(cr);
+    SetColor(cr, rgb, alpha);
+
+    const FontWeight latin_weight = FontWeight::Light;
+    const FontFace& latin_face = face(latin_weight);
+    const float latin_scale = scale_for(latin_weight, px);
+    int previous_cp = 0;
+    size_t index = 0;
+    while (index < prefix.size()) {
+        uint32_t cp = 0;
+        DecodeUtf8(prefix, index, cp);
+        if (previous_cp != 0) {
+            pen_x += static_cast<double>(stbtt_GetCodepointKernAdvance(
+                         &latin_face.info, previous_cp, static_cast<int>(cp))) *
+                     static_cast<double>(latin_scale);
+            pen_x += tracking_em * px;
+        }
+        const Glyph& g = glyph(latin_weight, px, cp);
+        if (g.surface && g.width > 0 && g.height > 0) {
+            const double draw_x = std::floor(pen_x + 0.5) + g.xoff;
+            const double draw_y = std::floor(baseline + 0.5) + g.yoff;
+            cairo_mask_surface(cr, g.surface, draw_x, draw_y);
+        }
+        pen_x += g.advance;
+        previous_cp = static_cast<int>(cp);
+    }
+
+    pen_x += tracking_em * px;
+    const Glyph& lambda = glyph(FontWeight::WordmarkLambda, px, 0x039B);
+    if (lambda.surface && lambda.width > 0 && lambda.height > 0) {
+        const double draw_x = std::floor(pen_x + 0.5) + lambda.xoff;
+        const double draw_y = std::floor(baseline + 0.5) + lambda.yoff;
+        cairo_mask_surface(cr, lambda.surface, draw_x, draw_y);
     }
     cairo_restore(cr);
 }

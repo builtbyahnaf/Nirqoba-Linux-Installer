@@ -49,6 +49,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -79,30 +80,39 @@ constexpr int kSidebarW = 300;
 constexpr int kTitlebarH = 52;
 
 namespace Color {
-constexpr uint32_t Background = 0x0D1B2A;
-constexpr uint32_t Panel = 0x0A1520;
-constexpr uint32_t Surface = 0x11243A;
-constexpr uint32_t SurfaceLight = 0x162F4F;
+// NIRQOBA brand tokens (assets/DESIGN.md, section 3).
+constexpr uint32_t Abyss = 0x05184A;
+constexpr uint32_t AbyssBg = 0x00040C;
+constexpr uint32_t Core = 0x071D5C;
+constexpr uint32_t Navy = 0x0B246B;
+constexpr uint32_t Cobalt = 0x1C4AC2;
+constexpr uint32_t Azure = 0x2C6CF4;
+constexpr uint32_t Sky = 0x62B6FF;
+constexpr uint32_t Indigo = 0x22116E;
+constexpr uint32_t VioletDeep = 0x3A1EA4;
+constexpr uint32_t Violet = 0x5B35EC;
+constexpr uint32_t Iris = 0x7651FA;
+constexpr uint32_t Lavender = 0xA094FF;
+constexpr uint32_t Paper = 0xFDFDFE;
+constexpr uint32_t Mist = 0xEEF0F8;
+constexpr uint32_t Slate = 0x8791AD;
+constexpr uint32_t SlateInk = 0x555F7E;
 
-constexpr uint32_t Indigo1 = 0x4D4A9F;
-constexpr uint32_t Indigo2 = 0x6A62B8;
-constexpr uint32_t Blue1 = 0x7EA3E2;
-constexpr uint32_t Violet1 = 0xA98CE8;
-constexpr uint32_t Violet2 = 0x9A86E0;
-constexpr uint32_t SteelBlue = 0x5A92D2;
-constexpr uint32_t Lavender = 0xC0A8F4;
-
-constexpr uint32_t White = 0xFFFFFF;
-constexpr uint32_t TextPrimary = 0xF0F4FF;
-constexpr uint32_t TextSecondary = 0x8A9FBF;
-constexpr uint32_t TextMuted = 0x4A6080;
-
-constexpr uint32_t Accent = 0x7A6FE0;
-constexpr uint32_t AccentHover = 0x9085F0;
-constexpr uint32_t AccentBorder = 0x4A4A9A;
-constexpr uint32_t Separator = 0x1A2D45;
-constexpr uint32_t ProgressBg = 0x0F1E30;
-constexpr uint32_t Success = 0x5BC899;
+// Semantic roles for the dark installer theme (DESIGN.md section 6).
+constexpr uint32_t Background = Abyss;
+constexpr uint32_t Panel = AbyssBg;
+constexpr uint32_t Surface = Core;
+constexpr uint32_t SurfaceLight = Navy;
+constexpr uint32_t White = Paper;
+constexpr uint32_t TextPrimary = Paper;
+constexpr uint32_t TextSecondary = Slate;
+constexpr uint32_t TextMuted = Slate;
+constexpr uint32_t Accent = Lavender;
+constexpr uint32_t AccentHover = Iris;
+constexpr uint32_t AccentBorder = Navy;
+constexpr uint32_t Separator = Navy;
+constexpr uint32_t ProgressBg = Core;
+constexpr uint32_t Success = Sky;
 }  // namespace Color
 
 enum class Page {
@@ -215,7 +225,10 @@ private:
     bool InitX11(std::string& out_error);
     void Cleanup();
     void LoadLogo();
+    cairo_surface_t* GetLogoCached(int px);
     void UpdateLicenseLayout();
+    void UpdateWelcomeLayout();
+    bool CaretBlinkOn() const;
 
     // --- Worker plumbing ---
     void PushWorkerEvent(WorkerEvent event);
@@ -341,6 +354,7 @@ private:
     cairo_surface_t* backBuffer_ = nullptr;
     cairo_t* cr_ = nullptr;
     cairo_surface_t* logoSurface_ = nullptr;
+    std::unordered_map<int, cairo_surface_t*> logoCache_;
     std::unique_ptr<TextRenderer> text_;
 
     // --- Payload / state ---
@@ -361,6 +375,7 @@ private:
     std::string licenseText_;
     std::vector<std::string> licenseLines_;
     double licenseLineHeight_ = 20.0;
+    std::vector<std::string> welcomeLines_;
     double licenseScroll_ = 0.0;
     double licenseScrollMax_ = 0.0;
     bool licenseThumbDrag_ = false;
@@ -383,6 +398,7 @@ private:
     size_t pathAnchor_ = 0;
     double pathScroll_ = 0.0;
     Clock::time_point lastCaretActivity_ = Clock::now();
+    bool caretBlinkVisible_ = true;
     std::string clipboard_;
 
     // --- Modal state ---
@@ -529,13 +545,15 @@ bool InstallerApp::Initialize(const PayloadView& payload, const std::string& sou
     text_ = std::make_unique<TextRenderer>(
         assets::kFontLight, assets::kFontLightSize,
         assets::kFontRegular, assets::kFontRegularSize,
-        assets::kFontSemiBold, assets::kFontSemiBoldSize);
+        assets::kFontSemiBold, assets::kFontSemiBoldSize,
+        assets::kFontWordmarkLambda, assets::kFontWordmarkLambdaSize);
     if (!text_->ok()) {
-        out_error = "Failed to initialize embedded Selawik fonts.";
+        out_error = "Failed to initialize embedded brand fonts.";
         return false;
     }
     LoadLogo();
     UpdateLicenseLayout();
+    UpdateWelcomeLayout();
     return true;
 }
 
@@ -560,7 +578,7 @@ bool InstallerApp::InitX11(std::string& out_error) {
     const int winY = std::max(0, (screenH - kWindowH) / 2);
 
     XSetWindowAttributes attrs {};
-    attrs.background_pixel = 0x0D1B2A;
+    attrs.background_pixel = Color::Background;
     attrs.border_pixel = 0;
     attrs.colormap = colormap_;
     attrs.event_mask = ExposureMask | StructureNotifyMask | KeyPressMask |
@@ -688,6 +706,10 @@ void InstallerApp::Cleanup() {
         cairo_surface_destroy(xlibSurface_);
         xlibSurface_ = nullptr;
     }
+    for (auto& cached : logoCache_) {
+        if (cached.second) cairo_surface_destroy(cached.second);
+    }
+    logoCache_.clear();
     if (logoSurface_) {
         cairo_surface_destroy(logoSurface_);
         logoSurface_ = nullptr;
@@ -706,6 +728,10 @@ void InstallerApp::Cleanup() {
 }
 
 void InstallerApp::LoadLogo() {
+    for (auto& cached : logoCache_) {
+        if (cached.second) cairo_surface_destroy(cached.second);
+    }
+    logoCache_.clear();
     if (logoSurface_) {
         cairo_surface_destroy(logoSurface_);
         logoSurface_ = nullptr;
@@ -715,7 +741,88 @@ void InstallerApp::LoadLogo() {
     if (cairo_surface_status(logoSurface_) != CAIRO_STATUS_SUCCESS) {
         cairo_surface_destroy(logoSurface_);
         logoSurface_ = nullptr;
+        return;
     }
+    // Downscale the embedded master once so per-size cached copies are cheap
+    // to produce without high-quality filtering on every frame.
+    const int src_w = cairo_image_surface_get_width(logoSurface_);
+    const int src_h = cairo_image_surface_get_height(logoSurface_);
+    constexpr int kLogoBasePx = 320;
+    if (src_w > kLogoBasePx || src_h > kLogoBasePx) {
+        const double factor = std::min(kLogoBasePx / static_cast<double>(src_w),
+                                       kLogoBasePx / static_cast<double>(src_h));
+        const int new_w = std::max(1, static_cast<int>(std::lround(src_w * factor)));
+        const int new_h = std::max(1, static_cast<int>(std::lround(src_h * factor)));
+        cairo_surface_t* scaled =
+            cairo_image_surface_create(CAIRO_FORMAT_ARGB32, new_w, new_h);
+        if (cairo_surface_status(scaled) == CAIRO_STATUS_SUCCESS) {
+            cairo_t* cr = cairo_create(scaled);
+            cairo_scale(cr, new_w / static_cast<double>(src_w),
+                        new_h / static_cast<double>(src_h));
+            cairo_set_source_surface(cr, logoSurface_, 0.0, 0.0);
+            cairo_pattern_t* pattern = cairo_get_source(cr);
+            cairo_pattern_set_filter(pattern, CAIRO_FILTER_BEST);
+            cairo_pattern_set_extend(pattern, CAIRO_EXTEND_PAD);
+            cairo_paint(cr);
+            cairo_destroy(cr);
+            cairo_surface_flush(scaled);
+            cairo_surface_destroy(logoSurface_);
+            logoSurface_ = scaled;
+        } else {
+            cairo_surface_destroy(scaled);
+        }
+    }
+}
+
+cairo_surface_t* InstallerApp::GetLogoCached(int px) {
+    if (px < 1) px = 1;
+    auto found = logoCache_.find(px);
+    if (found != logoCache_.end()) return found->second;
+    if (!logoSurface_) return nullptr;
+    const double src_w = static_cast<double>(cairo_image_surface_get_width(logoSurface_));
+    const double src_h = static_cast<double>(cairo_image_surface_get_height(logoSurface_));
+    if (src_w <= 0.0 || src_h <= 0.0) return nullptr;
+    const double factor = std::min(static_cast<double>(px) / src_w,
+                                   static_cast<double>(px) / src_h);
+    const int out_w = std::max(1, static_cast<int>(std::lround(src_w * factor)));
+    const int out_h = std::max(1, static_cast<int>(std::lround(src_h * factor)));
+    cairo_surface_t* surface =
+        cairo_image_surface_create(CAIRO_FORMAT_ARGB32, out_w, out_h);
+    if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surface);
+        return nullptr;
+    }
+    cairo_t* cr = cairo_create(surface);
+    cairo_scale(cr, out_w / src_w, out_h / src_h);
+    cairo_set_source_surface(cr, logoSurface_, 0.0, 0.0);
+    cairo_pattern_t* pattern = cairo_get_source(cr);
+    cairo_pattern_set_filter(pattern, CAIRO_FILTER_BEST);
+    cairo_pattern_set_extend(pattern, CAIRO_EXTEND_PAD);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    logoCache_.emplace(px, surface);
+    return surface;
+}
+
+void InstallerApp::UpdateWelcomeLayout() {
+    welcomeLines_.clear();
+    if (!text_) return;
+    const double cL = kSidebarW + 64.0;
+    const double cR = kWindowW - 64.0;
+    const char* const welcomeText =
+        "Nirqoba is an ambitious general-purpose programming language exploring a unified approach to systems programming, "
+        "machine learning, scientific computing, and general-purpose development with an emphasis on readability, performance, and developer experience."
+        " Click on Next to continue.";
+    welcomeLines_ = text_->wrap_lines(FontWeight::Regular, 22.0, welcomeText,
+                                      (cR - 36.0) - (cL + 36.0));
+}
+
+bool InstallerApp::CaretBlinkOn() const {
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+                             Clock::now() - lastCaretActivity_)
+                             .count();
+    return (elapsed % 1060) < 530;
 }
 
 void InstallerApp::UpdateLicenseLayout() {
@@ -1540,37 +1647,33 @@ void InstallerApp::Render() {
 
 void InstallerApp::DrawLogo(double cx, double cy, double scale) {
     if (!logoSurface_ || !cr_) return;
-    const double srcW = static_cast<double>(cairo_image_surface_get_width(logoSurface_));
-    const double srcH = static_cast<double>(cairo_image_surface_get_height(logoSurface_));
-    if (srcW <= 0.0 || srcH <= 0.0) return;
     const double box = 292.0 * scale;
-    const double factor = std::min(box / srcW, box / srcH);
-    const double width = srcW * factor;
-    const double height = srcH * factor;
-
-    cairo_pattern_t* pattern = cairo_pattern_create_for_surface(logoSurface_);
-    cairo_pattern_set_filter(pattern, CAIRO_FILTER_BEST);
-    cairo_pattern_set_extend(pattern, CAIRO_EXTEND_PAD);
+    // Draw the transparent official mark directly on the dark surface, without
+    // any backing tile.
+    const int mark_px = std::max(1, static_cast<int>(std::lround(box)));
+    cairo_surface_t* mark = GetLogoCached(mark_px);
+    if (!mark) return;
+    const int mark_w = cairo_image_surface_get_width(mark);
+    const int mark_h = cairo_image_surface_get_height(mark);
+    const double dst_x = std::lround(cx - mark_w / 2.0);
+    const double dst_y = std::lround(cy - mark_h / 2.0);
     cairo_save(cr_);
-    cairo_translate(cr_, cx - width / 2.0, cy - height / 2.0);
-    cairo_scale(cr_, width / srcW, height / srcH);
-    cairo_set_source(cr_, pattern);
+    cairo_set_source_surface(cr_, mark, dst_x, dst_y);
     cairo_paint(cr_);
     cairo_restore(cr_);
-    cairo_pattern_destroy(pattern);
 }
 
 void InstallerApp::DrawSidebar() {
     cairo_pattern_t* grad = MakeVerticalGradient(
         0.0, static_cast<double>(kWindowH),
-        {{0.0, Color::Indigo1}, {0.5, 0x1A2A5A}, {1.0, Color::Panel}});
+        {{0.0, Color::Navy}, {0.5, Color::Abyss}, {1.0, Color::Panel}});
     cairo_rectangle(cr_, 0, 0, kSidebarW, kWindowH);
     cairo_set_source(cr_, grad);
     cairo_fill(cr_);
     cairo_pattern_destroy(grad);
 
     // Subtle right border.
-    DrawLine(cr_, kSidebarW - 0.5, 0, kSidebarW - 0.5, kWindowH, 0x3A4A70, 0.5, 1.0);
+    DrawLine(cr_, kSidebarW - 0.5, 0, kSidebarW - 0.5, kWindowH, Color::Navy, 0.9, 1.0);
 
     // Logo, centred in the top portion of the sidebar.
     const double logoSize = 120.0;
@@ -1578,11 +1681,16 @@ void InstallerApp::DrawSidebar() {
     const double logoCy = 140.0;
     DrawLogo(logoCx, logoCy, logoSize / 292.0);
 
-    text_->draw_text(cr_, MakeStyle(FontWeight::Light, 24.0, Color::TextPrimary,
-                                    HAlign::Center, VAlign::Middle),
-                     "NIRQOBA", 0.0, logoCy + logoSize * 0.65,
-                     static_cast<double>(kSidebarW),
-                     logoCy + logoSize * 0.65 + 28.0);
+    const double wordmarkSize = 24.0;
+    const double wordmarkTop = logoCy + logoSize * 0.65;
+    const double wordmarkHeight = 28.0;
+    const double wordmarkLine =
+        text_->line_height(FontWeight::Light, wordmarkSize);
+    const double wordmarkBaseline =
+        wordmarkTop + (wordmarkHeight - wordmarkLine) / 2.0 +
+        text_->ascent(FontWeight::Light, wordmarkSize);
+    text_->draw_wordmark(cr_, wordmarkSize, Color::TextPrimary,
+                         kSidebarW / 2.0, wordmarkBaseline);
 
     DrawLine(cr_, 24.0, 278.5, kSidebarW - 24.0, 278.5, Color::Separator, 1.0, 1.0);
 
@@ -1609,9 +1717,9 @@ void InstallerApp::DrawSidebar() {
                                   (stepSpacing * 0.5 - 4.0);
             const double lineBot = nextCy - stepR - 3.0;
             if (isDone) {
-                DrawLine(cr_, cx, lineTop, cx, lineBot, 0x2A5A38, 0.8, 1.0);
+                DrawLine(cr_, cx, lineTop, cx, lineBot, Color::Sky, 0.7, 1.0);
             } else {
-                DrawLine(cr_, cx, lineTop, cx, lineBot, 0x1A2B40, 1.0, 1.0);
+                DrawLine(cr_, cx, lineTop, cx, lineBot, Color::Navy, 0.8, 1.0);
             }
         }
 
@@ -1619,11 +1727,11 @@ void InstallerApp::DrawSidebar() {
             FillCircle(cr_, cx, cy, stepR, Color::Accent);
             StrokeCircle(cr_, cx, cy, stepR, Color::Lavender, 1.0, 1.5);
         } else if (isDone) {
-            FillCircle(cr_, cx, cy, stepR, 0x3A7A50, 0.9);
+            FillCircle(cr_, cx, cy, stepR, Color::Navy, 0.9);
             StrokeCircle(cr_, cx, cy, stepR, Color::Success, 1.0, 1.5);
         } else {
-            FillCircle(cr_, cx, cy, stepR, 0x1A2B45, 0.8);
-            StrokeCircle(cr_, cx, cy, stepR, 0x2A3B55, 1.0, 1.5);
+            FillCircle(cr_, cx, cy, stepR, Color::Core, 0.9);
+            StrokeCircle(cr_, cx, cy, stepR, Color::Navy, 1.0, 1.5);
         }
 
         if (isDone) {
@@ -1695,7 +1803,7 @@ void InstallerApp::DrawTitleBar() {
     const double closeR = contentR;
     if (hoverClose_) {
         cairo_rectangle(cr_, closeL, 0, closeR - closeL, btnH);
-        SetColor(cr_, 0xE81123);
+        SetColor(cr_, Color::Violet);
         cairo_fill(cr_);
     }
     const double closeMidX = (closeL + closeR) / 2.0;
@@ -1723,14 +1831,13 @@ void InstallerApp::DrawPageWelcome() {
     StrokeRoundedRect(cr_, cL, cardT, cR, cardB, 12.0, Color::AccentBorder,
                       1.0, 1.0);
 
-    const char* const welcomeText =
-        "Nirqoba is an ambitious general-purpose programming language exploring a unified approach to systems programming, "
-        "machine learning, scientific computing, and general-purpose development with an emphasis on readability, performance, and developer experience."
-        " Click on Next to continue.";
-    text_->draw_text(cr_, MakeStyle(FontWeight::Regular, 22.0, Color::TextSecondary,
-                                    HAlign::Left, VAlign::Middle),
-                     welcomeText, cL + 36.0, cardT + 24.0, cR - 36.0, cardB - 24.0,
-                     true);
+    if (!welcomeLines_.empty()) {
+        text_->draw_lines(cr_, MakeStyle(FontWeight::Regular, 22.0,
+                                         Color::TextSecondary,
+                                         HAlign::Left, VAlign::Middle),
+                          welcomeLines_, cL + 36.0, cardT + 24.0, cR - 36.0,
+                          cardB - 24.0);
+    }
 }
 
 void InstallerApp::DrawPageLicense() {
@@ -1764,12 +1871,12 @@ void InstallerApp::DrawOptionCard(int cardIndex, bool isChecked, bool isHovered,
         FillRoundedRect(cr_, l, t, r, b, 10.0,
                         isHovered ? Color::SurfaceLight : Color::Surface);
         StrokeRoundedRect(cr_, l, t, r, b, 10.0,
-                          isHovered ? Color::AccentBorder : Color::Accent, 1.0, 1.5);
+                          isHovered ? Color::Lavender : Color::Violet, 1.0, 1.5);
     } else {
         FillRoundedRect(cr_, l, t, r, b, 10.0,
-                        isHovered ? 0x15273E : 0x0E1B2A);
+                        isHovered ? Color::Surface : Color::Panel);
         StrokeRoundedRect(cr_, l, t, r, b, 10.0,
-                          isHovered ? 0x3B5478 : 0x1E314B, 1.0, 1.0);
+                          isHovered ? Color::Navy : Color::Surface, 1.0, 1.0);
     }
 
     // 2. Icon tile on the left.
@@ -1779,25 +1886,25 @@ void InstallerApp::DrawOptionCard(int cardIndex, bool isChecked, bool isHovered,
     const double iconBoxB = cy + 22.0;
     const double iconCx = (iconBoxL + iconBoxR) / 2.0;
     if (isChecked) {
-        FillRoundedRect(cr_, iconBoxL, iconBoxT, iconBoxR, iconBoxB, 8.0, 0x232052, 0.95);
+        FillRoundedRect(cr_, iconBoxL, iconBoxT, iconBoxR, iconBoxB, 8.0, Color::Indigo, 0.95);
         StrokeRoundedRect(cr_, iconBoxL, iconBoxT, iconBoxR, iconBoxB, 8.0,
-                          0x5A52B4, 0.8, 1.0);
+                          Color::Violet, 0.8, 1.0);
     } else {
-        FillRoundedRect(cr_, iconBoxL, iconBoxT, iconBoxR, iconBoxB, 8.0, 0x132035, 0.9);
+        FillRoundedRect(cr_, iconBoxL, iconBoxT, iconBoxR, iconBoxB, 8.0, Color::Core, 0.9);
         StrokeRoundedRect(cr_, iconBoxL, iconBoxT, iconBoxR, iconBoxB, 8.0,
-                          0x283850, 0.8, 1.0);
+                          Color::Navy, 0.8, 1.0);
     }
 
     if (iconType == 0) {
         // Terminal prompt: "> _".
-        const uint32_t promptColor = isChecked ? Color::Lavender : Color::Blue1;
+        const uint32_t promptColor = isChecked ? Color::Lavender : Color::Sky;
         const uint32_t cursorColor = isChecked ? Color::White : Color::TextSecondary;
         DrawLine(cr_, iconCx - 7.0, cy - 6.0, iconCx - 1.0, cy, promptColor, 1.0, 2.2);
         DrawLine(cr_, iconCx - 1.0, cy, iconCx - 7.0, cy + 6.0, promptColor, 1.0, 2.2);
         DrawLine(cr_, iconCx + 2.0, cy + 6.0, iconCx + 9.0, cy + 6.0, cursorColor, 1.0, 2.2);
     } else {
         // Per-user profile: head + shoulders.
-        const uint32_t userColor = isChecked ? Color::Lavender : Color::Blue1;
+        const uint32_t userColor = isChecked ? Color::Lavender : Color::Sky;
         FillCircle(cr_, iconCx, cy - 7.0, 6.5, userColor);
         FillRoundedRect(cr_, iconCx - 13.0, cy + 2.0, iconCx + 13.0, cy + 12.0,
                         5.0, userColor);
@@ -1815,10 +1922,10 @@ void InstallerApp::DrawOptionCard(int cardIndex, bool isChecked, bool isHovered,
         const double badgeT = titleY + 1.0;
         const double badgeR = badgeL + 112.0;
         const double badgeB = badgeT + 21.0;
-        FillRoundedRect(cr_, badgeL, badgeT, badgeR, badgeB, 4.0, 0x221F4C);
-        StrokeRoundedRect(cr_, badgeL, badgeT, badgeR, badgeB, 4.0, 0x5650A4,
+        FillRoundedRect(cr_, badgeL, badgeT, badgeR, badgeB, 4.0, Color::Indigo);
+        StrokeRoundedRect(cr_, badgeL, badgeT, badgeR, badgeB, 4.0, Color::Violet,
                           0.9, 1.0);
-        text_->draw_text(cr_, MakeStyle(FontWeight::SemiBold, 10.0, 0xC4B4FC,
+        text_->draw_text(cr_, MakeStyle(FontWeight::SemiBold, 10.0, Color::Lavender,
                                         HAlign::Center, VAlign::Middle),
                          badgeText, badgeL, badgeT, badgeR, badgeB);
     }
@@ -1833,15 +1940,15 @@ void InstallerApp::DrawOptionCard(int cardIndex, bool isChecked, bool isHovered,
     const double switchT = cy - 14.0;
     const double switchB = cy + 14.0;
     if (isChecked) {
-        FillRoundedRect(cr_, switchL, switchT, switchR, switchB, 14.0, Color::Accent);
+        FillRoundedRect(cr_, switchL, switchT, switchR, switchB, 14.0, Color::Violet);
         StrokeRoundedRect(cr_, switchL, switchT, switchR, switchB, 14.0,
                           Color::Lavender, 1.0, 1.0);
-        FillCircle(cr_, switchR - 14.0, cy, 10.0, Color::White);
+        FillCircle(cr_, switchR - 14.0, cy, 10.0, Color::Paper);
     } else {
-        FillRoundedRect(cr_, switchL, switchT, switchR, switchB, 14.0, 0x132032);
+        FillRoundedRect(cr_, switchL, switchT, switchR, switchB, 14.0, Color::Core);
         StrokeRoundedRect(cr_, switchL, switchT, switchR, switchB, 14.0,
-                          0x344864, 1.0, 1.0);
-        FillCircle(cr_, switchL + 14.0, cy, 10.0, 0x6E84A3);
+                          Color::Navy, 1.0, 1.0);
+        FillCircle(cr_, switchL + 14.0, cy, 10.0, Color::Slate);
     }
 
     text_->draw_text(cr_, MakeStyle(FontWeight::SemiBold, 13.0,
@@ -1923,7 +2030,7 @@ void InstallerApp::DrawPageInstalling() {
     const double fillW = (barR - barL) * std::max(0.0, std::min(1.0, progress_));
     if (fillW > barRadius * 2.0) {
         cairo_pattern_t* grad = MakeHorizontalGradient(
-            barL, barR, {{0.0, Color::Indigo2}, {0.5, Color::Violet2}, {1.0, Color::Blue1}});
+            barL, barR, {{0.0, Color::Cobalt}, {0.5, Color::Violet}, {1.0, Color::Sky}});
         RoundedRect(cr_, barL, barT, barL + fillW, barB, barRadius);
         cairo_set_source(cr_, grad);
         cairo_fill(cr_);
@@ -1955,7 +2062,7 @@ void InstallerApp::DrawPageFinish() {
     const double checkCx = cMidX;
     const double checkCy = cT + 70.0;
     const double checkR = 52.0;
-    FillCircle(cr_, checkCx, checkCy, checkR, 0x1A4A32, 0.8);
+    FillCircle(cr_, checkCx, checkCy, checkR, Color::Navy, 0.85);
     StrokeCircle(cr_, checkCx, checkCy, checkR, Color::Success, 1.0, 2.0);
 
     // Checkmark.
@@ -1994,19 +2101,19 @@ void InstallerApp::DrawButtonBar() {
 void InstallerApp::DrawButton(const Rect& rect, const std::string& label,
                               bool primary, bool disabled, bool hovered,
                               bool pressed, double radius, double font_size) {
-    uint32_t fill = 0x142538;
-    uint32_t border = 0x3A4E67;
-    uint32_t textColor = 0xF2F5FF;
+    uint32_t fill = Color::Surface;
+    uint32_t border = Color::Navy;
+    uint32_t textColor = Color::Paper;
     if (disabled) {
-        fill = 0x2D3646;
-        border = 0x394352;
-        textColor = 0x8491A2;
+        fill = Color::Core;
+        border = Color::Navy;
+        textColor = Color::Slate;
     } else if (primary) {
-        fill = pressed ? 0x493F9F : (hovered ? 0x6F65D8 : 0x655BCE);
-        border = 0x897FEB;
+        fill = pressed ? Color::VioletDeep : (hovered ? Color::Iris : Color::Violet);
+        border = Color::Lavender;
     } else {
-        fill = pressed ? 0x1E3046 : (hovered ? 0x182C42 : 0x142538);
-        border = 0x3A4E67;
+        fill = pressed ? Color::Navy : (hovered ? Color::SurfaceLight : Color::Surface);
+        border = Color::Navy;
     }
     FillRoundedRect(cr_, rect.l, rect.t, rect.r, rect.b, radius, fill);
     StrokeRoundedRect(cr_, rect.l, rect.t, rect.r, rect.b, radius, border, 1.0, 1.0);
@@ -2098,15 +2205,10 @@ void InstallerApp::DrawPathEditor() {
                      pathBuffer_, kPathTextLeft - pathScroll_, kPathEditTop,
                      kPathTextLeft - pathScroll_ + 20000.0, kPathEditBottom);
 
-    if (pathFocus_) {
-        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                 Clock::now() - lastCaretActivity_)
-                                 .count();
-        if ((elapsed % 1060) < 530) {
-            const double caretX = kPathTextLeft + PathCaretX(pathCaret_) - pathScroll_;
-            DrawLine(cr_, caretX, kPathEditTop + 13.0, caretX, kPathEditBottom - 13.0,
-                     Color::TextPrimary, 1.0, 1.5);
-        }
+    if (pathFocus_ && caretBlinkVisible_) {
+        const double caretX = kPathTextLeft + PathCaretX(pathCaret_) - pathScroll_;
+        DrawLine(cr_, caretX, kPathEditTop + 13.0, caretX, kPathEditBottom - 13.0,
+                 Color::TextPrimary, 1.0, 1.5);
     }
     cairo_restore(cr_);
 }
@@ -2115,7 +2217,7 @@ void InstallerApp::DrawModal() {
     if (modal_.type == ModalType::None) return;
 
     cairo_rectangle(cr_, 0, 0, kWindowW, kWindowH);
-    SetColor(cr_, 0x03060C, 0.68);
+    SetColor(cr_, Color::AbyssBg, 0.68);
     cairo_fill(cr_);
 
     if (modal_.type == ModalType::Folder) {
@@ -2125,7 +2227,7 @@ void InstallerApp::DrawModal() {
 
     const ComputedModalLayout layout = ComputeModalLayout(modal_, *text_);
     const Rect& p = layout.panel;
-    FillRoundedRect(cr_, p.l - 1.0, p.t + 2.0, p.r + 1.0, p.b + 4.0, 14.0, 0x000000, 0.35);
+    FillRoundedRect(cr_, p.l - 1.0, p.t + 2.0, p.r + 1.0, p.b + 4.0, 14.0, Color::AbyssBg, 0.45);
     FillRoundedRect(cr_, p.l, p.t, p.r, p.b, 12.0, Color::Surface);
     StrokeRoundedRect(cr_, p.l, p.t, p.r, p.b, 12.0, Color::AccentBorder, 0.95, 1.0);
 
@@ -2150,7 +2252,7 @@ void InstallerApp::DrawFolderModal() {
     GetFolderLayout(panel, list, confirm, cancel);
 
     FillRoundedRect(cr_, panel.l - 1.0, panel.t + 2.0, panel.r + 1.0, panel.b + 4.0,
-                    14.0, 0x000000, 0.35);
+                    14.0, Color::AbyssBg, 0.45);
     FillRoundedRect(cr_, panel.l, panel.t, panel.r, panel.b, 12.0, Color::Panel);
     StrokeRoundedRect(cr_, panel.l, panel.t, panel.r, panel.b, 12.0,
                       Color::AccentBorder, 0.95, 1.0);
@@ -2219,7 +2321,7 @@ void InstallerApp::DrawFolderModal() {
         }
         const uint32_t iconColor = entry.isParent
                                        ? (hovered ? Color::Lavender : Color::TextSecondary)
-                                       : (hovered ? Color::Lavender : Color::Blue1);
+                                       : (hovered ? Color::Lavender : Color::Sky);
         const double ix = list.l + 14.0;
         const double iy = rowTop + 10.0;
         FillRoundedRect(cr_, ix, iy, ix + 9.0, iy + 5.0, 1.5, iconColor, 0.9);
@@ -2870,6 +2972,15 @@ void InstallerApp::Tick(double dt) {
             dirty_ = true;
         }
     }
+    if (page_ == Page::Options && pathFocus_ && modal_.type == ModalType::None) {
+        const bool blink = CaretBlinkOn();
+        if (blink != caretBlinkVisible_) {
+            caretBlinkVisible_ = blink;
+            dirty_ = true;
+        }
+    } else if (!caretBlinkVisible_) {
+        caretBlinkVisible_ = true;
+    }
 }
 
 void InstallerApp::Run() {
@@ -2897,10 +3008,7 @@ void InstallerApp::Run() {
         lastTick_ = now;
         Tick(dt);
 
-        const bool animating =
-            installing_ || transition_ < 1.0 ||
-            (page_ == Page::Options && pathFocus_ && transition_ >= 1.0 &&
-             modal_.type == ModalType::None);
+        const bool animating = installing_ || transition_ < 1.0;
         if (dirty_ || animating) {
             Render();
             dirty_ = false;
